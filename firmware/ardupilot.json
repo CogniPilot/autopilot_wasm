@@ -4,7 +4,7 @@
   "license": "GPL-3.0-or-later",
   "board": "wasm",
   "emscripten": "5.0.6",
-  "sourceArchive": true,
+  "sourceArchive": false,
   "builds": [
     {
       "id": "ardupilot-copter-master-2026-12-06",

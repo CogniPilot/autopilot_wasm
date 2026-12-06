@@ -29,7 +29,7 @@ Add an entry to `firmware/<firmware>.json` with the upstream commit. CI then:
 
 ## Licences
 
-Each build carries its firmware's licence and a link to its exact, unmodified source. Each release also
-attaches a source archive of that commit and the submodules it builds with, and the workflow that built it
-is linked from SOURCE.md. The firmware is never combined with anything else here. The scripts and workflow
-in this repository are Apache-2.0 (LICENSE).
+Each build carries its firmware's licence (COPYING.txt) and SOURCE.md, which links the exact, unmodified
+upstream commit and the workflow that built it. Setting `sourceArchive` in a firmware file also attaches an
+archive of that commit and its submodules to the release. The firmware is never combined with anything
+else here. The scripts and workflow in this repository are Apache-2.0 (LICENSE).

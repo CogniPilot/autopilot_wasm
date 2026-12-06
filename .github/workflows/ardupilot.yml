@@ -125,6 +125,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
       pages: write
       id-token: write
@@ -135,16 +136,14 @@ jobs:
       BUILDS: ${{ needs.list.outputs.builds }}
     steps:
       - uses: actions/checkout@v7
-      # A run in which every build already has a release uploads no artifact; the loop below then needs none.
-      - uses: actions/download-artifact@v7
-        continue-on-error: true
-        with:
-          path: fresh
       - name: Release new builds, then gather every build from its release
         run: |
           mkdir -p site
           for id in $(node -e "console.log(JSON.parse(process.env.BUILDS).join(' '))"); do
             if ! gh release view "$id" >/dev/null 2>&1; then
+              # This run built it: fetch its artifact into a directory of its own, then release those files.
+              gh run download "$GITHUB_RUN_ID" --name "$id" --dir "fresh/$id"
+              ls -la "fresh/$id"
               gh release create "$id" "fresh/$id/"* --title "$id" --notes-file "fresh/$id/SOURCE.md"
             fi
             # Pages gets the files a page loads; source archives stay on the releases (Pages is capped at 1 GB).
