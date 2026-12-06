@@ -29,5 +29,7 @@ Add an entry to `firmware/<firmware>.json` with the upstream commit. CI then:
 
 ## Licences
 
-Each build carries its firmware's licence and a link to its exact, unmodified source. The firmware is
-never combined with anything else here. The scripts in this repository are under the repository's own licence.
+Each build carries its firmware's licence and a link to its exact, unmodified source. Each release also
+attaches a source archive of that commit and the submodules it builds with, and the workflow that built it
+is linked from SOURCE.md. The firmware is never combined with anything else here. The scripts and workflow
+in this repository are Apache-2.0 (LICENSE).

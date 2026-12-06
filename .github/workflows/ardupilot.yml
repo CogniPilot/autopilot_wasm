@@ -71,6 +71,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "$COMMIT"
           git submodule update -q --init --depth 1 modules/waf modules/mavlink \
             modules/DroneCAN/DSDL modules/DroneCAN/dronecan_dsdlc modules/DroneCAN/libcanard modules/DroneCAN/pydronecan
+      - name: Archive the exact source before anything is built (when the manifest asks for it)
+        if: steps.released.outputs.skip == 'false'
+        env:
+          COMMIT: ${{ steps.build.outputs.commit }}
+        run: |
+          if [ "$(node -e "console.log(require('./firmware/ardupilot.json').sourceArchive === true)")" = true ]; then
+            mkdir -p "dist/$BUILD_ID"
+            tar -czf "dist/$BUILD_ID/ardupilot-$COMMIT-source.tar.gz" --exclude=.git -C ardupilot .
+          fi
       - name: Install Emscripten and ArduPilot's build tools
         if: steps.released.outputs.skip == 'false'
         run: |
@@ -100,14 +109,6 @@ jobs:
         run: |
           BUILD_TOOLS="Emscripten $EMSDK_VERSION; Python $(python --version | cut -d' ' -f2); $ARDUPILOT_PIP" \
             node scripts/package.mjs firmware/ardupilot.json "$BUILD_ID" ardupilot/build/wasm/bin ardupilot/COPYING.txt dist
-      - name: Attach a source archive of the exact commit and its submodules (when the manifest asks for it)
-        if: steps.released.outputs.skip == 'false'
-        env:
-          COMMIT: ${{ steps.build.outputs.commit }}
-        run: |
-          if [ "$(node -e "console.log(require('./firmware/ardupilot.json').sourceArchive === true)")" = true ]; then
-            tar -czf "dist/$BUILD_ID/ardupilot-$COMMIT-source.tar.gz" --exclude=.git --exclude=./build -C ardupilot .
-          fi
       - name: Smoke test (a HEARTBEAT over its in-memory serial port)
         if: steps.released.outputs.skip == 'false'
         env:
@@ -146,7 +147,9 @@ jobs:
             if ! gh release view "$id" >/dev/null 2>&1; then
               gh release create "$id" "fresh/$id/"* --title "$id" --notes-file "fresh/$id/SOURCE.md"
             fi
-            mkdir -p "site/$id" && gh release download "$id" --dir "site/$id"
+            # Pages gets the files a page loads; source archives stay on the releases (Pages is capped at 1 GB).
+            mkdir -p "site/$id" && gh release download "$id" --dir "site/$id" \
+              --pattern "*.js" --pattern "*.wasm" --pattern "*.json" --pattern "*.md" --pattern "*.txt"
           done
       - name: Index
         run: node scripts/index.mjs site
