@@ -142,7 +142,16 @@ jobs:
         run: |
           mkdir -p site && : > missing.txt
           for id in $(node -e "console.log(JSON.parse(process.env.BUILDS).join(' '))"); do
-            if ! gh release view "$id" >/dev/null 2>&1; then
+            # Only a confirmed 404 means "not released yet". Any other answer, or none, stops the job before the
+            # deploy, so a passing API error can never take a live build off Pages. (The token reaches curl on stdin.)
+            status=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" | curl -sS -o /dev/null -w '%{http_code}' -H @- \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$id" || true)
+            case "$status" in
+              200) ;;
+              404) ;;
+              *) echo "::error::Could not tell whether $id is released (HTTP $status); nothing is deployed"; exit 1 ;;
+            esac
+            if [ "$status" = 404 ]; then
               # This run built it: fetch its artifact into a directory of its own, then release those files.
               if ! gh run download "$GITHUB_RUN_ID" --name "$id" --dir "fresh/$id"; then
                 echo "::warning::$id has no release and this run built no artifact for it; it is left out of this deploy"
@@ -156,6 +165,8 @@ jobs:
             mkdir -p "site/$id" && gh release download "$id" --dir "site/$id" \
               --pattern "*.js" --pattern "*.wasm" --pattern "*.json" --pattern "*.md" --pattern "*.txt"
           done
+      # site/ is empty only if no build was ever released and every new one failed; once one release exists,
+      # every deploy carries it.
       - name: Index
         run: node scripts/index.mjs site
       - uses: actions/configure-pages@v6
