@@ -1,0 +1,251 @@
+name: Firmware
+# Builds each firmware version listed in firmware/*.json to WebAssembly from its official source, unmodified,
+# smoke-tests it, and keeps one release per build with its licence and source note. Pages serves exactly the
+# releases' files with builds.json, so the two never differ; one workflow deploys them all, since a Pages
+# deploy replaces the whole site. A build whose release already exists is not rebuilt.
+# ArduPilot builds with its own wasm board (Python is its build tool, used only to build it). Betaflight builds
+# its SITL target with Emscripten through build flags only, and is linked with our own objects and socket shim
+# from sitl/betaflight (Apache-2.0), which its SOURCE.md and release name and include.
+on:
+  push:
+    branches: [main]
+    paths: ['firmware/*.json', 'scripts/**', 'sitl/**', '.github/workflows/firmware.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: firmware
+  cancel-in-progress: false
+env:
+  EMSDK_VERSION: '5.0.6'
+  PYTHON_VERSION: '3.12'
+  ARDUPILOT_PIP: "empy==3.3.4 future==1.0.0 lxml==6.2.1 pexpect==4.9.0 setuptools==84.2.1"
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      builds: ${{ steps.list.outputs.builds }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
+        run: |
+          echo "builds=$(node -e "
+            const fs = require('fs');
+            const ids = fs.readdirSync('firmware').filter(f => f.endsWith('.json')).sort()
+              .flatMap(f => require('./firmware/' + f).builds.map(b => b.id));
+            if (new Set(ids).size !== ids.length) throw new Error('build ids repeat across firmware files');
+            console.log(JSON.stringify(ids));
+          ")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.list.outputs.builds) }}
+    env:
+      BUILD_ID: ${{ matrix.id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Skip a build that already has a release
+        id: released
+        run: |
+          if gh release view "$BUILD_ID" >/dev/null 2>&1; then echo "skip=true" >> "$GITHUB_OUTPUT"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@v7
+        if: steps.released.outputs.skip == 'false'
+        with:
+          node-version: 22
+      - name: Read the build
+        if: steps.released.outputs.skip == 'false'
+        id: build
+        run: |
+          node -e "
+            const fs = require('fs');
+            for (const f of fs.readdirSync('firmware').filter(f => f.endsWith('.json'))) {
+              const m = require('./firmware/' + f), b = m.builds.find(b => b.id === process.env.BUILD_ID);
+              if (!b) continue;
+              console.log('manifest=firmware/' + f);
+              console.log('firmware=' + m.firmware);
+              console.log('sourceArchive=' + (m.sourceArchive === true));
+              for (const k of ['commit', 'vehicle', 'target']) console.log(k + '=' + b[k]);
+            }
+          " >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v6
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'ardupilot'
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Fetch ArduPilot at the listed commit
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'ardupilot'
+        env:
+          COMMIT: ${{ steps.build.outputs.commit }}
+        run: |
+          git init -q ardupilot && cd ardupilot
+          git remote add origin https://github.com/ArduPilot/ardupilot
+          git fetch -q --depth 1 origin "$COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          git submodule update -q --init --depth 1 modules/waf modules/mavlink \
+            modules/DroneCAN/DSDL modules/DroneCAN/dronecan_dsdlc modules/DroneCAN/libcanard modules/DroneCAN/pydronecan
+      - name: Fetch Betaflight at the listed commit
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'betaflight'
+        env:
+          COMMIT: ${{ steps.build.outputs.commit }}
+        run: |
+          git init -q betaflight && cd betaflight
+          git remote add origin https://github.com/betaflight/betaflight
+          git fetch -q --depth 1 origin "$COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          git submodule update -q --init --depth 1 src/config lib/modules/mavlink lib/modules/dronecan/libcanard
+      - name: Install Emscripten
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'betaflight'
+        run: |
+          git clone -q --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk
+          emsdk/emsdk install "$EMSDK_VERSION" && emsdk/emsdk activate "$EMSDK_VERSION"
+      - name: Archive the exact source before anything is built (when the manifest asks for it)
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.sourceArchive == 'true'
+        env:
+          COMMIT: ${{ steps.build.outputs.commit }}
+          FIRMWARE: ${{ steps.build.outputs.firmware }}
+        run: |
+          mkdir -p "dist/$BUILD_ID"
+          tar -czf "dist/$BUILD_ID/$FIRMWARE-$COMMIT-source.tar.gz" --exclude=.git -C "$FIRMWARE" .
+      - name: Install Emscripten and ArduPilot's build tools
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'ardupilot'
+        run: |
+          git clone -q --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk
+          emsdk/emsdk install "$EMSDK_VERSION" && emsdk/emsdk activate "$EMSDK_VERSION"
+          # shellcheck disable=SC2086
+          python -m pip install $ARDUPILOT_PIP
+      - name: Build ArduPilot
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'ardupilot'
+        env:
+          VEHICLE: ${{ steps.build.outputs.vehicle }}
+        run: |
+          source emsdk/emsdk_env.sh
+          cd ardupilot
+          ./waf configure --board wasm
+          ./waf "$VEHICLE" -j "$(nproc)"
+      - name: Build Betaflight
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'betaflight'
+        env:
+          TARGET: ${{ steps.build.outputs.target }}
+        run: |
+          source emsdk/emsdk_env.sh
+          cd betaflight
+          # Upstream's make compiles every object and writes the link list (obj/main/betaflight_SITL.elf.args), then
+          # links with its GNU linker script, which wasm-ld cannot read; that link is expected to fail. Only build
+          # flags are set: Emscripten as the compiler, and no GCC-only optimisation or LTO flags.
+          make -j "$(nproc)" TARGET=SITL CROSS_CC=emcc OPTIMISE_DEFAULT=-O2 OPTIMISE_SPEED=-O2 OPTIMISE_SIZE=-Os LTO_FLAGS= \
+            OPTIMISATION_BASE="-ffast-math -fmerge-all-constants" EXTRA_FLAGS="-Wno-error -Wno-unknown-warning-option -pthread" \
+            obj/main/betaflight_SITL.elf > ../make.log 2>&1 || true
+          tail -5 ../make.log
+          args=obj/main/betaflight_SITL.elf.args
+          test -s "$args" || { echo 'make did not reach the link: an object failed to compile (the link list is written only once all objects exist)'; tail -40 ../make.log; exit 1; }
+          tr -s ' ' '\n' < "$args" | while read -r o; do [ -z "$o" ] || test -s "$o" || { echo "missing object $o"; exit 1; }; done
+          # Our link: the parameter-group section bounds first and last (what the linker script provided), the
+          # setsockopt stand-in, and the in-memory socket shim. All of it is ours, in sitl/betaflight.
+          shim=../sitl/betaflight
+          for f in pg_bounds_begin pg_bounds_end socket_shim; do emcc -O2 -pthread -c "$shim/$f.c" -o "../$f.o"; done
+          # Output goes outside the source tree, so the unmodified check below sees only what upstream's make wrote.
+          mkdir -p ../betaflight-bin
+          emcc -o "../betaflight-bin/$TARGET.js" ../pg_bounds_begin.o @"$args" ../socket_shim.o ../pg_bounds_end.o -lm -pthread \
+            -sPROXY_TO_PTHREAD -sALLOW_MEMORY_GROWTH -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=web,worker,node \
+            -sEXPORTED_RUNTIME_METHODS=FS --pre-js "$shim/sitl-net-pre.js" -Wl,--wrap=setsockopt
+      - name: Check the source is unmodified after the build
+        if: steps.released.outputs.skip == 'false'
+        env:
+          FIRMWARE: ${{ steps.build.outputs.firmware }}
+        run: |
+          cd "$FIRMWARE"
+          changes=$(git status --porcelain)
+          if [ -n "$changes" ]; then echo "$changes"; echo 'The build changed tracked or unignored files'; exit 1; fi
+      - name: Package
+        if: steps.released.outputs.skip == 'false'
+        env:
+          RECIPE_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/.github/workflows/firmware.yml
+          FIRMWARE: ${{ steps.build.outputs.firmware }}
+          MANIFEST: ${{ steps.build.outputs.manifest }}
+        run: |
+          if [ "$FIRMWARE" = ardupilot ]; then
+            BUILD_TOOLS="Emscripten $EMSDK_VERSION; Python $(python --version | cut -d' ' -f2); $ARDUPILOT_PIP" \
+              node scripts/package.mjs "$MANIFEST" "$BUILD_ID" ardupilot/build/wasm/bin ardupilot/COPYING.txt dist
+          else
+            BUILD_TOOLS="Emscripten $EMSDK_VERSION; GNU Make $(make --version | head -1 | cut -d' ' -f3)" \
+              node scripts/package.mjs "$MANIFEST" "$BUILD_ID" betaflight-bin betaflight/LICENSE dist
+          fi
+      - name: Smoke test (ArduPilot - a HEARTBEAT over its in-memory serial port)
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'ardupilot'
+        env:
+          TARGET: ${{ steps.build.outputs.target }}
+        run: node scripts/smoke.mjs "dist/$BUILD_ID/$TARGET.js" quad
+      - name: Smoke test (Betaflight - motor packets for simulator state)
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'betaflight'
+        env:
+          TARGET: ${{ steps.build.outputs.target }}
+        run: node scripts/smoke-betaflight.mjs "dist/$BUILD_ID/$TARGET.js"
+      - uses: actions/upload-artifact@v7
+        if: steps.released.outputs.skip == 'false'
+        with:
+          name: ${{ matrix.id }}
+          path: dist/${{ matrix.id }}
+
+  publish:
+    needs: [list, build]
+    # One failed build must not hold back the others: publish whatever the builds produced, then fail at the
+    # end if a build is missing, so the run still shows red.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.list.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILDS: ${{ needs.list.outputs.builds }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Release new builds, then gather every build from its release
+        run: |
+          mkdir -p site && : > missing.txt
+          for id in $(node -e "console.log(JSON.parse(process.env.BUILDS).join(' '))"); do
+            # Only a confirmed 404 means "not released yet". Any other answer, or none, stops the job before the
+            # deploy, so a passing API error can never take a live build off Pages. (The token reaches curl on stdin.)
+            status=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" | curl -sS -o /dev/null -w '%{http_code}' -H @- \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$id" || true)
+            case "$status" in
+              200) ;;
+              404) ;;
+              *) echo "::error::Could not tell whether $id is released (HTTP $status); nothing is deployed"; exit 1 ;;
+            esac
+            if [ "$status" = 404 ]; then
+              # This run built it: fetch its artifact into a directory of its own, then release those files.
+              if ! gh run download "$GITHUB_RUN_ID" --name "$id" --dir "fresh/$id"; then
+                echo "::warning::$id has no release and this run built no artifact for it; it is left out of this deploy"
+                echo "$id" >> missing.txt
+                continue
+              fi
+              ls -la "fresh/$id"
+              gh release create "$id" "fresh/$id/"* --title "$id" --notes-file "fresh/$id/SOURCE.md"
+            fi
+            # Pages gets the files a page loads; source archives stay on the releases (Pages is capped at 1 GB).
+            mkdir -p "site/$id" && gh release download "$id" --dir "site/$id" \
+              --pattern "*.js" --pattern "*.wasm" --pattern "*.json" --pattern "*.md" --pattern "*.txt"
+          done
+      # site/ is empty only if no build was ever released and every new one failed; once one release exists,
+      # every deploy carries it.
+      - name: Index
+        run: node scripts/index.mjs site
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+      - name: Fail if a build was left out
+        run: |
+          if [ -s missing.txt ]; then echo "Not published: $(tr '\n' ' ' < missing.txt)"; exit 1; fi
