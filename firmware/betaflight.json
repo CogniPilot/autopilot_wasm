@@ -1,0 +1,23 @@
+{
+  "firmware": "betaflight",
+  "repository": "https://github.com/betaflight/betaflight",
+  "license": "GPL-3.0-or-later",
+  "board": "SITL",
+  "emscripten": "5.0.6",
+  "sourceArchive": false,
+  "linkedWith": {
+    "path": "sitl/betaflight",
+    "license": "Apache-2.0",
+    "what": "the start and end bounds of its parameter-group sections (which its GNU linker script provides on hardware), a setsockopt stand-in, and an in-memory socket shim that carries its simulator UDP ports to the page"
+  },
+  "builds": [
+    {
+      "id": "betaflight-sitl-master-2026-12-06",
+      "vehicle": "copter",
+      "target": "betaflight_sitl",
+      "ref": "master",
+      "commit": "f65e69ffc6ddadff0bbb39a12a2f17b5b7ffb995",
+      "label": "Betaflight SITL master (2026-12-06, f65e69f)"
+    }
+  ]
+}

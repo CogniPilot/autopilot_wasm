@@ -3,6 +3,9 @@
 //   node scripts/package.mjs <firmware.json> <build id> <bin dir> <licence file> <out dir>
 // RECIPE_URL (this repository's workflow at the commit that built it) and BUILD_TOOLS (the tool versions)
 // go into SOURCE.md: under GPLv3 the scripts that control compilation are part of the Corresponding Source.
+// A firmware file's `linkedWith` names our own code that the build links in (Betaflight: sitl/betaflight). It is
+// packed into linked-source.tar.gz on the release and named in SOURCE.md, since it is part of that source too.
+import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {copyFile, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -22,17 +25,21 @@ for (const name of [build.target + '.js', build.target + '.wasm']) {
   files[name] = {size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex')};
 }
 await copyFile(licencePath, join(dir, 'COPYING.txt'));
+const linked = manifest.linkedWith;
+if (linked) execFileSync('tar', ['-czf', join(dir, 'linked-source.tar.gz'), linked.path]);
 const source = `${manifest.repository}/tree/${build.commit}`;
 await writeFile(join(dir, 'SOURCE.md'), [
   `# ${build.label}`, '',
   `Built from ${manifest.repository} at commit ${build.commit}, **unmodified**,`,
   `with its \`${manifest.board}\` board and Emscripten ${manifest.emscripten}.`, '',
+  ...(linked ? [`Linked with our own code from this repository's \`${linked.path}\` (${linked.license}; in linked-source.tar.gz`,
+    `on this build's release): ${linked.what}. None of it changes the upstream source.`, ''] : []),
   `Corresponding source: ${source}`, '',
   `Build recipe (the scripts that control compilation): ${process.env.RECIPE_URL ?? 'not recorded'}`, '',
   `Build tools: ${process.env.BUILD_TOOLS ?? 'not recorded'}`, '',
   `Licence: ${manifest.license} (COPYING.txt in this folder).`, ''].join('\n'));
 const entry = {id, firmware: manifest.firmware, vehicle: build.vehicle, label: build.label, ref: build.ref, commit: build.commit,
   board: manifest.board, emscripten: manifest.emscripten, license: manifest.license, source, recipe: process.env.RECIPE_URL ?? null,
-  module: build.target + '.js', wasm: build.target + '.wasm', files};
+  module: build.target + '.js', wasm: build.target + '.wasm', files, ...(linked ? {linkedWith: {path: linked.path, license: linked.license}} : {})};
 await writeFile(join(dir, 'entry.json'), JSON.stringify(entry, null, 2) + '\n');
 console.log(JSON.stringify(entry));
