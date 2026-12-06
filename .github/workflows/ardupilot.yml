@@ -1,7 +1,8 @@
 name: ArduPilot
 # Builds each ArduPilot version listed in firmware/ardupilot.json to WebAssembly from its official source,
-# unmodified, smoke-tests it, publishes it on this repository's Pages with builds.json, and keeps a release
-# per build with its licence and source link. Python is ArduPilot's own build tool and is used only here.
+# unmodified, smoke-tests it, and keeps one release per build with its licence and source note. Pages
+# serves exactly the release's files with builds.json, so the two never differ. A build whose release
+# already exists is not rebuilt. Python is ArduPilot's own build tool and is used only to build it.
 on:
   push:
     branches: [main]
@@ -14,6 +15,8 @@ concurrency:
   cancel-in-progress: false
 env:
   EMSDK_VERSION: '5.0.6'
+  PYTHON_VERSION: '3.12'
+  ARDUPILOT_PIP: "empy==3.3.4 future==1.0.0 lxml==6.2.1 pexpect==4.9.0 setuptools==84.2.1"
 jobs:
   list:
     runs-on: ubuntu-latest
@@ -31,50 +34,93 @@ jobs:
       fail-fast: false
       matrix:
         id: ${{ fromJSON(needs.list.outputs.builds) }}
+    env:
+      BUILD_ID: ${{ matrix.id }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+      - name: Skip a build that already has a release
+        id: released
+        run: |
+          if gh release view "$BUILD_ID" >/dev/null 2>&1; then echo "skip=true" >> "$GITHUB_OUTPUT"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@v7
+        if: steps.released.outputs.skip == 'false'
         with:
           node-version: 22
+      - uses: actions/setup-python@v6
+        if: steps.released.outputs.skip == 'false'
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
       - name: Read the build
+        if: steps.released.outputs.skip == 'false'
         id: build
         run: |
           node -e "
-            const b = require('./firmware/ardupilot.json').builds.find(b => b.id === process.argv[1]);
+            const b = require('./firmware/ardupilot.json').builds.find(b => b.id === process.env.BUILD_ID);
             for (const k of ['commit', 'vehicle', 'target']) console.log(k + '=' + b[k]);
-          " '${{ matrix.id }}' >> "$GITHUB_OUTPUT"
+          " >> "$GITHUB_OUTPUT"
       - name: Fetch ArduPilot at the listed commit
+        if: steps.released.outputs.skip == 'false'
+        env:
+          COMMIT: ${{ steps.build.outputs.commit }}
         run: |
           git init -q ardupilot && cd ardupilot
           git remote add origin https://github.com/ArduPilot/ardupilot
-          git fetch -q --depth 1 origin '${{ steps.build.outputs.commit }}'
+          git fetch -q --depth 1 origin "$COMMIT"
           git checkout -q FETCH_HEAD
-          test "$(git rev-parse HEAD)" = '${{ steps.build.outputs.commit }}'
+          test "$(git rev-parse HEAD)" = "$COMMIT"
           git submodule update -q --init --depth 1 modules/waf modules/mavlink \
             modules/DroneCAN/DSDL modules/DroneCAN/dronecan_dsdlc modules/DroneCAN/libcanard modules/DroneCAN/pydronecan
-      - name: Install Emscripten ${{ env.EMSDK_VERSION }}
+      - name: Install Emscripten and ArduPilot's build tools
+        if: steps.released.outputs.skip == 'false'
         run: |
           git clone -q --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk
           emsdk/emsdk install "$EMSDK_VERSION" && emsdk/emsdk activate "$EMSDK_VERSION"
-      - name: Install ArduPilot's build tools
-        run: python3 -m pip install --user 'empy==3.3.4' 'future==1.0.0' 'lxml==6.2.1' 'pexpect==4.9.0' 'setuptools==84.2.1'
+          # shellcheck disable=SC2086
+          python -m pip install $ARDUPILOT_PIP
       - name: Build
+        if: steps.released.outputs.skip == 'false'
+        env:
+          VEHICLE: ${{ steps.build.outputs.vehicle }}
         run: |
           source emsdk/emsdk_env.sh
           cd ardupilot
           ./waf configure --board wasm
-          ./waf '${{ steps.build.outputs.vehicle }}' -j "$(nproc)"
+          ./waf "$VEHICLE" -j "$(nproc)"
+      - name: Check the source is unmodified after the build
+        if: steps.released.outputs.skip == 'false'
+        run: |
+          cd ardupilot
+          changes=$(git status --porcelain)
+          if [ -n "$changes" ]; then echo "$changes"; echo 'The build changed tracked or unignored files'; exit 1; fi
       - name: Package
-        run: node scripts/package.mjs firmware/ardupilot.json '${{ matrix.id }}' ardupilot/build/wasm/bin ardupilot/COPYING.txt dist
+        if: steps.released.outputs.skip == 'false'
+        env:
+          RECIPE_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/.github/workflows/ardupilot.yml
+        run: |
+          BUILD_TOOLS="Emscripten $EMSDK_VERSION; Python $(python --version | cut -d' ' -f2); $ARDUPILOT_PIP" \
+            node scripts/package.mjs firmware/ardupilot.json "$BUILD_ID" ardupilot/build/wasm/bin ardupilot/COPYING.txt dist
+      - name: Attach a source archive of the exact commit and its submodules (when the manifest asks for it)
+        if: steps.released.outputs.skip == 'false'
+        env:
+          COMMIT: ${{ steps.build.outputs.commit }}
+        run: |
+          if [ "$(node -e "console.log(require('./firmware/ardupilot.json').sourceArchive === true)")" = true ]; then
+            tar -czf "dist/$BUILD_ID/ardupilot-$COMMIT-source.tar.gz" --exclude=.git --exclude=./build -C ardupilot .
+          fi
       - name: Smoke test (a HEARTBEAT over its in-memory serial port)
-        run: node scripts/smoke.mjs 'dist/${{ matrix.id }}/${{ steps.build.outputs.target }}.js' quad
+        if: steps.released.outputs.skip == 'false'
+        env:
+          TARGET: ${{ steps.build.outputs.target }}
+        run: node scripts/smoke.mjs "dist/$BUILD_ID/$TARGET.js" quad
       - uses: actions/upload-artifact@v7
+        if: steps.released.outputs.skip == 'false'
         with:
           name: ${{ matrix.id }}
           path: dist/${{ matrix.id }}
 
   publish:
-    needs: build
+    needs: [list, build]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -83,21 +129,27 @@ jobs:
       id-token: write
     environment:
       name: github-pages
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILDS: ${{ needs.list.outputs.builds }}
     steps:
       - uses: actions/checkout@v7
+      # A run in which every build already has a release uploads no artifact; the loop below then needs none.
       - uses: actions/download-artifact@v7
+        continue-on-error: true
         with:
-          path: site
+          path: fresh
+      - name: Release new builds, then gather every build from its release
+        run: |
+          mkdir -p site
+          for id in $(node -e "console.log(JSON.parse(process.env.BUILDS).join(' '))"); do
+            if ! gh release view "$id" >/dev/null 2>&1; then
+              gh release create "$id" "fresh/$id/"* --title "$id" --notes-file "fresh/$id/SOURCE.md"
+            fi
+            mkdir -p "site/$id" && gh release download "$id" --dir "site/$id"
+          done
       - name: Index
         run: node scripts/index.mjs site
-      - name: Keep a release per build, with its licence and source note
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for dir in site/*/; do
-            id=$(basename "$dir")
-            gh release view "$id" >/dev/null 2>&1 || gh release create "$id" "$dir"* --title "$id" --notes-file "$dir/SOURCE.md"
-          done
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
