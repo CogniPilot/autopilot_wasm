@@ -1,0 +1,22 @@
+# px4_sitl_wasm: the SITL board for a WebAssembly build (Emscripten), run in a browser Worker or node.
+# An overlay on default.px4board: it turns off what a browser cannot host. The simulator link
+# (simulator_mavlink, TCP client) and the flight stack stay as in default.
+#
+# No DDS or Zenoh middleware: their clients open their own network transports.
+CONFIG_MODULES_UXRCE_DDS_CLIENT=n
+CONFIG_MODULES_ZENOH=n
+# No Gazebo: the plant runs in the page and speaks simulator_mavlink.
+CONFIG_MODULES_SIMULATION_GZ_MSGS=n
+CONFIG_MODULES_SIMULATION_GZ_BRIDGE=n
+CONFIG_MODULES_SIMULATION_GZ_PLUGINS=n
+# No serial-port drivers (termios UARTs, which Emscripten does not provide).
+CONFIG_DRIVERS_GPS=n
+CONFIG_GPS_SPARTN=n
+CONFIG_DRIVERS_GNSS_SEPTENTRIO=n
+CONFIG_DRIVERS_OSD_MSP_OSD=n
+# Hardware-facing outputs with nothing to drive in a page.
+CONFIG_DRIVERS_CAMERA_TRIGGER=n
+CONFIG_MODULES_GIMBAL=n
+CONFIG_DRIVERS_TONE_ALARM=n
+# cdrstream (the DDS serialisation library) has nothing to serve once the DDS client is off.
+CONFIG_LIB_CDRSTREAM=n
