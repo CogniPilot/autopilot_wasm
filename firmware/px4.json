@@ -22,6 +22,7 @@
       "target": "px4",
       "ref": "main",
       "commit": "96e2f636609bff70247b79b21d371898b87cbd75",
+      "describe": "v1.18.0-beta1-1910-g96e2f636",
       "airframe": 10016,
       "label": "PX4 SITL main (2026-12-06, 96e2f63), quadrotor over simulator_mavlink",
       "extraFiles": [

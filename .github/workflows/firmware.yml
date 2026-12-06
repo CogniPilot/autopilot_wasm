@@ -72,7 +72,7 @@ jobs:
               console.log('manifest=firmware/' + f);
               console.log('firmware=' + m.firmware);
               console.log('sourceArchive=' + (m.sourceArchive === true));
-              for (const k of ['commit', 'vehicle', 'target', 'airframe']) console.log(k + '=' + (b[k] ?? ''));
+              for (const k of ['commit', 'vehicle', 'target', 'airframe', 'describe']) console.log(k + '=' + (b[k] ?? ''));
             }
           " >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v6
@@ -106,12 +106,23 @@ jobs:
         if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'px4'
         env:
           COMMIT: ${{ steps.build.outputs.commit }}
+          DESCRIBE: ${{ steps.build.outputs.describe }}
         run: |
+          # The recorded describe must belong to this commit: its -g<hash> suffix (7+ characters) has to be a prefix of
+          # the commit, so moving the commit without updating the describe fails here instead of shipping a wrong version.
+          hash="${DESCRIBE##*-g}"
+          if [ -z "$DESCRIBE" ] || [ "$hash" = "$DESCRIBE" ] || [ "${#hash}" -lt 7 ] || [ "${COMMIT#"$hash"}" = "$COMMIT" ]; then
+            echo "::error::firmware/px4.json: describe '$DESCRIBE' does not end in -g<prefix of $COMMIT>"
+            exit 1
+          fi
           git init -q px4 && cd px4
           git remote add origin https://github.com/PX4/PX4-Autopilot
           git fetch -q --depth 1 origin "$COMMIT"
           git checkout -q FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$COMMIT"
+          # PX4 reads its version from `git describe`, which a depth-1 fetch can't answer (it would build as v0.0.0).
+          # The manifest records upstream's own describe of this commit; a local tag makes describe return it.
+          git tag "$DESCRIBE" HEAD
           # PX4's CMake fetches the submodules it needs while configuring.
       - name: Install Emscripten
         if: steps.released.outputs.skip == 'false' && (steps.build.outputs.firmware == 'betaflight' || steps.build.outputs.firmware == 'px4')
@@ -182,6 +193,10 @@ jobs:
           emcc -O2 -pthread -Wall -Wextra -Werror -c "$patches/src/pthread_names.c" -o ../pthread_names.o
           # A fresh build directory outside the tree, every time: ninja does not track --pre-js files, so a reused one
           # could keep a stale link. The module is an ES module factory with an in-memory file system.
+          # Clang 23 (emsdk 5.0.6) adds -Wunused-but-set-global, which PX4's -Werror makes fatal: five PX4 globals are
+          # written on every posix path and read only under NuttX (see patches/px4/README.md). It goes in EMCC_CFLAGS,
+          # which emcc appends last: in CMAKE_CXX_FLAGS it comes before PX4's own -Wall and is turned back on.
+          export EMCC_CFLAGS=-Wno-unused-but-set-global
           flags="-I$patches/include -pthread"
           link="-pthread $PWD/../pthread_names.o -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createPX4 \
             -sENVIRONMENT=web,worker,node -sEXPORTED_RUNTIME_METHODS=FS -sINITIAL_MEMORY=512MB -sALLOW_MEMORY_GROWTH=1 \
