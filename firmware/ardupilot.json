@@ -1,0 +1,17 @@
+{
+  "firmware": "ardupilot",
+  "repository": "https://github.com/ArduPilot/ardupilot",
+  "license": "GPL-3.0-or-later",
+  "board": "wasm",
+  "emscripten": "5.0.6",
+  "builds": [
+    {
+      "id": "ardupilot-copter-master-2026-12-06",
+      "vehicle": "copter",
+      "target": "arducopter",
+      "ref": "master",
+      "commit": "aad401c9e778d22d6754a0fcc64ed67d95949639",
+      "label": "ArduPilot Copter master (2026-12-06, aad401c)"
+    }
+  ]
+}

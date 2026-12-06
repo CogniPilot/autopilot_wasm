@@ -1,0 +1,105 @@
+name: ArduPilot
+# Builds each ArduPilot version listed in firmware/ardupilot.json to WebAssembly from its official source,
+# unmodified, smoke-tests it, publishes it on this repository's Pages with builds.json, and keeps a release
+# per build with its licence and source link. Python is ArduPilot's own build tool and is used only here.
+on:
+  push:
+    branches: [main]
+    paths: ['firmware/ardupilot.json', 'scripts/**', '.github/workflows/ardupilot.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ardupilot
+  cancel-in-progress: false
+env:
+  EMSDK_VERSION: '5.0.6'
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      builds: ${{ steps.list.outputs.builds }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
+        run: echo "builds=$(node -e "console.log(JSON.stringify(require('./firmware/ardupilot.json').builds.map(b => b.id)))")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.list.outputs.builds) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Read the build
+        id: build
+        run: |
+          node -e "
+            const b = require('./firmware/ardupilot.json').builds.find(b => b.id === process.argv[1]);
+            for (const k of ['commit', 'vehicle', 'target']) console.log(k + '=' + b[k]);
+          " '${{ matrix.id }}' >> "$GITHUB_OUTPUT"
+      - name: Fetch ArduPilot at the listed commit
+        run: |
+          git init -q ardupilot && cd ardupilot
+          git remote add origin https://github.com/ArduPilot/ardupilot
+          git fetch -q --depth 1 origin '${{ steps.build.outputs.commit }}'
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = '${{ steps.build.outputs.commit }}'
+          git submodule update -q --init --depth 1 modules/waf modules/mavlink \
+            modules/DroneCAN/DSDL modules/DroneCAN/dronecan_dsdlc modules/DroneCAN/libcanard modules/DroneCAN/pydronecan
+      - name: Install Emscripten ${{ env.EMSDK_VERSION }}
+        run: |
+          git clone -q --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk
+          emsdk/emsdk install "$EMSDK_VERSION" && emsdk/emsdk activate "$EMSDK_VERSION"
+      - name: Install ArduPilot's build tools
+        run: python3 -m pip install --user 'empy==3.3.4' 'future==1.0.0' 'lxml==6.2.1' 'pexpect==4.9.0' 'setuptools==84.2.1'
+      - name: Build
+        run: |
+          source emsdk/emsdk_env.sh
+          cd ardupilot
+          ./waf configure --board wasm
+          ./waf '${{ steps.build.outputs.vehicle }}' -j "$(nproc)"
+      - name: Package
+        run: node scripts/package.mjs firmware/ardupilot.json '${{ matrix.id }}' ardupilot/build/wasm/bin ardupilot/COPYING.txt dist
+      - name: Smoke test (a HEARTBEAT over its in-memory serial port)
+        run: node scripts/smoke.mjs 'dist/${{ matrix.id }}/${{ steps.build.outputs.target }}.js' quad
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.id }}
+          path: dist/${{ matrix.id }}
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          path: site
+      - name: Index
+        run: node scripts/index.mjs site
+      - name: Keep a release per build, with its licence and source note
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for dir in site/*/; do
+            id=$(basename "$dir")
+            gh release view "$id" >/dev/null 2>&1 || gh release create "$id" "$dir"* --title "$id" --notes-file "$dir/SOURCE.md"
+          done
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
