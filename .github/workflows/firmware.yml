@@ -6,6 +6,9 @@ name: Firmware
 # ArduPilot builds with its own wasm board (Python is its build tool, used only to build it). Betaflight builds
 # its SITL target with Emscripten through build flags only, and is linked with our own objects and socket shim
 # from sitl/betaflight (Apache-2.0), which its SOURCE.md and release name and include.
+# PX4 builds its SITL target with Emscripten after this repository's patch set (patches/px4, BSD-3-Clause, like PX4)
+# is applied; its SOURCE.md says it is modified and lists the patch set, and its release carries it. It is linked
+# with the same socket shim.
 on:
   push:
     branches: [main]
@@ -69,11 +72,11 @@ jobs:
               console.log('manifest=firmware/' + f);
               console.log('firmware=' + m.firmware);
               console.log('sourceArchive=' + (m.sourceArchive === true));
-              for (const k of ['commit', 'vehicle', 'target']) console.log(k + '=' + b[k]);
+              for (const k of ['commit', 'vehicle', 'target', 'airframe', 'describe']) console.log(k + '=' + (b[k] ?? ''));
             }
           " >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v6
-        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'ardupilot'
+        if: steps.released.outputs.skip == 'false' && (steps.build.outputs.firmware == 'ardupilot' || steps.build.outputs.firmware == 'px4')
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Fetch ArduPilot at the listed commit
@@ -99,8 +102,30 @@ jobs:
           git checkout -q FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$COMMIT"
           git submodule update -q --init --depth 1 src/config lib/modules/mavlink lib/modules/dronecan/libcanard
+      - name: Fetch PX4 at the listed commit
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'px4'
+        env:
+          COMMIT: ${{ steps.build.outputs.commit }}
+          DESCRIBE: ${{ steps.build.outputs.describe }}
+        run: |
+          # The recorded describe must belong to this commit: its -g<hash> suffix (7+ characters) has to be a prefix of
+          # the commit, so moving the commit without updating the describe fails here instead of shipping a wrong version.
+          hash="${DESCRIBE##*-g}"
+          if [ -z "$DESCRIBE" ] || [ "$hash" = "$DESCRIBE" ] || [ "${#hash}" -lt 7 ] || [ "${COMMIT#"$hash"}" = "$COMMIT" ]; then
+            echo "::error::firmware/px4.json: describe '$DESCRIBE' does not end in -g<prefix of $COMMIT>"
+            exit 1
+          fi
+          git init -q px4 && cd px4
+          git remote add origin https://github.com/PX4/PX4-Autopilot
+          git fetch -q --depth 1 origin "$COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          # PX4 reads its version from `git describe`, which a depth-1 fetch can't answer (it would build as v0.0.0).
+          # The manifest records upstream's own describe of this commit; a local tag makes describe return it.
+          git tag "$DESCRIBE" HEAD
+          # PX4's CMake fetches the submodules it needs while configuring.
       - name: Install Emscripten
-        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'betaflight'
+        if: steps.released.outputs.skip == 'false' && (steps.build.outputs.firmware == 'betaflight' || steps.build.outputs.firmware == 'px4')
         run: |
           git clone -q --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk
           emsdk/emsdk install "$EMSDK_VERSION" && emsdk/emsdk activate "$EMSDK_VERSION"
@@ -154,8 +179,54 @@ jobs:
           emcc -o "../betaflight-bin/$TARGET.js" ../pg_bounds_begin.o @"$args" ../socket_shim.o ../pg_bounds_end.o -lm -pthread \
             -sPROXY_TO_PTHREAD -sALLOW_MEMORY_GROWTH -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=web,worker,node \
             -sEXPORTED_RUNTIME_METHODS=FS --pre-js "$shim/sitl-net-pre.js" -Wl,--wrap=setsockopt
+      - name: Build PX4
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'px4'
+        env:
+          AIRFRAME: ${{ steps.build.outputs.airframe }}
+        run: |
+          source emsdk/emsdk_env.sh
+          python -m pip install -q -r px4/Tools/setup/requirements.txt ninja
+          patches="$PWD/patches/px4" shim="$PWD/sitl/betaflight/sitl-net-pre.js"
+          cd px4
+          for p in "$patches"/source/*.patch; do git apply --check "$p" && git apply "$p"; done
+          cp "$patches/boards/px4/sitl/wasm.px4board" boards/px4/sitl/wasm.px4board
+          emcc -O2 -pthread -Wall -Wextra -Werror -c "$patches/src/pthread_names.c" -o ../pthread_names.o
+          # A fresh build directory outside the tree, every time: ninja does not track --pre-js files, so a reused one
+          # could keep a stale link. The module is an ES module factory with an in-memory file system.
+          # Clang 23 (emsdk 5.0.6) adds -Wunused-but-set-global, which PX4's -Werror makes fatal: five PX4 globals are
+          # written on every posix path and read only under NuttX (see patches/px4/README.md). It goes in EMCC_CFLAGS,
+          # which emcc appends last: in CMAKE_CXX_FLAGS it comes before PX4's own -Wall and is turned back on.
+          export EMCC_CFLAGS=-Wno-unused-but-set-global
+          flags="-I$patches/include -pthread"
+          link="-pthread $PWD/../pthread_names.o -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createPX4 \
+            -sENVIRONMENT=web,worker,node -sEXPORTED_RUNTIME_METHODS=FS -sINITIAL_MEMORY=512MB -sALLOW_MEMORY_GROWTH=1 \
+            -sPTHREAD_POOL_SIZE=80 -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1 --pre-js $shim"
+          emcmake cmake -G Ninja -S . -B ../px4-build -DCONFIG=px4_sitl_wasm -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" "-DCMAKE_EXE_LINKER_FLAGS=$link"
+          ninja -C ../px4-build -j "$(nproc)"
+          mkdir -p ../px4-bin && cp ../px4-build/bin/px4.js ../px4-build/bin/px4.wasm ../px4-bin/
+          # The committed startup must be what the generator makes from this build.
+          node "$patches/tools/rcs-flatten.mjs" --build ../px4-build --autostart "$AIRFRAME" --omit logger,load_mon \
+            | diff - "$patches/init.d-wasm/rcS.$AIRFRAME"
+      - name: Check the module carries the current socket shim
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware != 'ardupilot'
+        env:
+          FIRMWARE: ${{ steps.build.outputs.firmware }}
+          TARGET: ${{ steps.build.outputs.target }}
+        run: |
+          marker=$(sed -n "s/.*net.version = '\(.*\)';.*/\1/p" sitl/betaflight/sitl-net-pre.js)
+          test -n "$marker"
+          grep -q "$marker" "$FIRMWARE-bin/$TARGET.js" || { echo "$FIRMWARE-bin/$TARGET.js does not carry '$marker'"; exit 1; }
+      - name: Check PX4's source differs from upstream by exactly the patch set
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'px4'
+        run: |
+          cd px4
+          for p in ../patches/px4/source/*.patch; do git apply --check -R "$p"; done
+          expected=$(cat ../patches/px4/source/*.patch | sed -n 's|^+++ b/| M |p' | sort; echo '?? boards/px4/sitl/wasm.px4board')
+          actual=$(git status --porcelain | sort)
+          if [ "$actual" != "$(echo "$expected" | sort)" ]; then echo "$actual"; echo 'The build changed more than the patch set'; exit 1; fi
       - name: Check the source is unmodified after the build
-        if: steps.released.outputs.skip == 'false'
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware != 'px4'
         env:
           FIRMWARE: ${{ steps.build.outputs.firmware }}
         run: |
@@ -172,6 +243,9 @@ jobs:
           if [ "$FIRMWARE" = ardupilot ]; then
             BUILD_TOOLS="Emscripten $EMSDK_VERSION; Python $(python --version | cut -d' ' -f2); $ARDUPILOT_PIP" \
               node scripts/package.mjs "$MANIFEST" "$BUILD_ID" ardupilot/build/wasm/bin ardupilot/COPYING.txt dist
+          elif [ "$FIRMWARE" = px4 ]; then
+            BUILD_TOOLS="Emscripten $EMSDK_VERSION; CMake $(cmake --version | head -1 | cut -d' ' -f3); Ninja $(ninja --version); Python $(python --version | cut -d' ' -f2) with PX4's Tools/setup/requirements.txt" \
+              node scripts/package.mjs "$MANIFEST" "$BUILD_ID" px4-bin px4/LICENSE dist
           else
             BUILD_TOOLS="Emscripten $EMSDK_VERSION; GNU Make $(make --version | head -1 | cut -d' ' -f3)" \
               node scripts/package.mjs "$MANIFEST" "$BUILD_ID" betaflight-bin betaflight/LICENSE dist
@@ -186,6 +260,12 @@ jobs:
         env:
           TARGET: ${{ steps.build.outputs.target }}
         run: node scripts/smoke-betaflight.mjs "dist/$BUILD_ID/$TARGET.js"
+      - name: Smoke test (PX4 - a simulator in lockstep over TCP 4560, and a HEARTBEAT)
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'px4'
+        env:
+          TARGET: ${{ steps.build.outputs.target }}
+          AIRFRAME: ${{ steps.build.outputs.airframe }}
+        run: node scripts/smoke-px4.mjs "dist/$BUILD_ID/$TARGET.js" "dist/$BUILD_ID/startup-$AIRFRAME.txt"
       - uses: actions/upload-artifact@v7
         if: steps.released.outputs.skip == 'false'
         with:

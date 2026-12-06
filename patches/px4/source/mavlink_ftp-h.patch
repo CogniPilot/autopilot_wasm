@@ -1,0 +1,13 @@
+diff --git a/src/modules/mavlink/mavlink_ftp.h b/src/modules/mavlink/mavlink_ftp.h
+index a69c9a74..7b9a2c13 100644
+--- a/src/modules/mavlink/mavlink_ftp.h
++++ b/src/modules/mavlink/mavlink_ftp.h
+@@ -37,7 +37,7 @@
+ ///     @author px4dev, Don Gagne <don@thegagnes.com>
+ 
+ #include <dirent.h>
+-#include <sys/queue.h>
++// <sys/queue.h> dropped: nothing here uses it, and Emscripten does not ship it.
+ 
+ #include <px4_platform_common/defines.h>
+ #include <systemlib/err.h>

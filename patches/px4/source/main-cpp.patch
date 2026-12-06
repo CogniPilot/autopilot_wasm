@@ -1,0 +1,100 @@
+diff --git a/platforms/posix/src/px4/common/main.cpp b/platforms/posix/src/px4/common/main.cpp
+index 80ce7855..334befa0 100644
+--- a/platforms/posix/src/px4/common/main.cpp
++++ b/platforms/posix/src/px4/common/main.cpp
+@@ -329,6 +329,9 @@ int main(int argc, char **argv)
+ 			}
+ 		}
+ 
++#if !defined(__EMSCRIPTEN__)
++		// Under Emscripten there is one PX4 per module instance and no other process to
++		// find, so the lock-file check and the client/server socket are left out.
+ 		ret = get_server_running(instance, &server_is_running);
+ 
+ 		if (ret != PX4_OK) {
+@@ -342,6 +345,7 @@ int main(int argc, char **argv)
+ 			return PX4_ERROR;
+ 		}
+ 
++#endif
+ 		ret = create_symlinks_if_needed(data_path);
+ 
+ 		if (ret != PX4_OK) {
+@@ -382,6 +386,7 @@ int main(int argc, char **argv)
+ 		px4::init_once();
+ 		px4::init(argc, argv, "px4");
+ 
++#if !defined(__EMSCRIPTEN__)
+ 		px4_daemon::Server server(instance);
+ 		server.start();
+ 
+@@ -392,6 +397,10 @@ int main(int argc, char **argv)
+ 			return ret;
+ 		}
+ 
++#else
++		(void)server_is_running;
++		(void)&set_server_running;
++#endif
+ 		ret = run_startup_script(commands_file, absolute_binary_path, instance);
+ 
+ 		if (ret == 0) {
+@@ -578,6 +587,50 @@ std::string get_absolute_binary_path(const std::string &argv0)
+ 	return pwd() + "/" + base;
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++// There is no /bin/sh and no px4-<module> client processes under Emscripten. The startup
++// file is flat instead: one PX4 command per line, run in-process by pxh, with blank lines
++// and lines starting with '#' skipped. "sleep <seconds>" pauses the script, so a later
++// line can read state that needs time to settle.
++int run_startup_script(const std::string &commands_file, const std::string &absolute_binary_path,
++		       int instance)
++{
++	(void)absolute_binary_path;
++	(void)instance;
++	std::ifstream script(commands_file);
++
++	if (!script) {
++		PX4_ERR("cannot read startup file %s", commands_file.c_str());
++		return -1;
++	}
++
++	PX4_INFO("startup script (flat): %s", commands_file.c_str());
++	std::string line;
++
++	while (std::getline(script, line)) {
++		const size_t first = line.find_first_not_of(" \t");
++
++		if (first == std::string::npos || line[first] == '#') {
++			continue;
++		}
++
++		line = line.substr(first);
++
++		if (line.rfind("sleep ", 0) == 0) {
++			usleep(static_cast<useconds_t>(std::stod(line.substr(6)) * 1e6));
++			continue;
++		}
++
++		const int ret = px4_daemon::Pxh::process_line(line, false);
++
++		if (ret != 0) {
++			PX4_ERR("startup line failed (%d): %s", ret, line.c_str());
++		}
++	}
++
++	return 0;
++}
++#else
+ int run_startup_script(const std::string &commands_file, const std::string &absolute_binary_path,
+ 		       int instance)
+ {
+@@ -641,6 +694,7 @@ int run_startup_script(const std::string &commands_file, const std::string &abso
+ 
+ 	return ret;
+ }
++#endif
+ 
+ void wait_to_exit()
+ {

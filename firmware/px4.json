@@ -1,0 +1,37 @@
+{
+  "firmware": "px4",
+  "repository": "https://github.com/PX4/PX4-Autopilot",
+  "license": "BSD-3-Clause",
+  "board": "px4_sitl_wasm",
+  "emscripten": "5.0.6",
+  "sourceArchive": false,
+  "patchedWith": {
+    "path": "patches/px4",
+    "license": "BSD-3-Clause for the changes to PX4 files and the board overlay; Apache-2.0 for our standalone files (see patches/px4/README.md)",
+    "what": "a px4_sitl_wasm board (an overlay on SITL's default), three small source changes so PX4 builds with Emscripten and runs its startup in-process (no shell, no client processes), a thread-name table and a prctl stand-in, and the generator of the flat startup file with its committed output"
+  },
+  "linkedWith": {
+    "path": "sitl/betaflight/sitl-net-pre.js",
+    "license": "Apache-2.0",
+    "what": "the in-memory socket shim that carries its simulator and MAVLink ports to the page"
+  },
+  "builds": [
+    {
+      "id": "px4-sitl-main-2026-12-06",
+      "vehicle": "copter",
+      "target": "px4",
+      "ref": "main",
+      "commit": "96e2f636609bff70247b79b21d371898b87cbd75",
+      "describe": "v1.18.0-beta1-1910-g96e2f636",
+      "airframe": 10016,
+      "label": "PX4 SITL main (2026-12-06, 96e2f63), quadrotor over simulator_mavlink",
+      "extraFiles": [
+        {
+          "from": "patches/px4/init.d-wasm/rcS.10016",
+          "as": "startup-10016.txt",
+          "role": "startup"
+        }
+      ]
+    }
+  ]
+}

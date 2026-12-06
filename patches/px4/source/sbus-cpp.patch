@@ -1,0 +1,22 @@
+diff --git a/src/lib/rc/sbus.cpp b/src/lib/rc/sbus.cpp
+index ab90b1e0..01b23a7c 100644
+--- a/src/lib/rc/sbus.cpp
++++ b/src/lib/rc/sbus.cpp
+@@ -56,7 +56,7 @@ using namespace time_literals;
+ 
+ #define SBUS_DEBUG_LEVEL 	0 /* Set debug output level */
+ 
+-#if defined(__PX4_LINUX)
++#if defined(__PX4_LINUX) && !defined(__EMSCRIPTEN__)
+ #include <sys/ioctl.h>
+ #include <asm-generic/termbits.h>
+ #else
+@@ -156,7 +156,7 @@ sbus_config(int sbus_fd, bool singlewire)
+ {
+ 	int ret = -1;
+ 
+-#if defined(__PX4_LINUX)
++#if defined(__PX4_LINUX) && !defined(__EMSCRIPTEN__)
+ 
+ 	struct termios2 tio = {};
+ 

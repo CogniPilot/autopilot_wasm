@@ -18,6 +18,14 @@
       "ref": "master",
       "commit": "f65e69ffc6ddadff0bbb39a12a2f17b5b7ffb995",
       "label": "Betaflight SITL master (2026-12-06, f65e69f)"
+    },
+    {
+      "id": "betaflight-sitl-master-2026-12-06-net2",
+      "vehicle": "copter",
+      "target": "betaflight_sitl",
+      "ref": "master",
+      "commit": "f65e69ffc6ddadff0bbb39a12a2f17b5b7ffb995",
+      "label": "Betaflight SITL master (2026-12-06, f65e69f), socket shim with connection replies and poll wake-up"
     }
   ]
 }
