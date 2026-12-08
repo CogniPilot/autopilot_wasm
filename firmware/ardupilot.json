@@ -13,6 +13,20 @@
       "ref": "master",
       "commit": "aad401c9e778d22d6754a0fcc64ed67d95949639",
       "label": "ArduPilot Copter master (2026-12-06, aad401c)"
+    },
+    {
+      "id": "ardupilot-copter-master-2026-12-06-shm",
+      "vehicle": "copter",
+      "target": "arducopter",
+      "ref": "master",
+      "commit": "aad401c9e778d22d6754a0fcc64ed67d95949639",
+      "label": "ArduPilot Copter master (2026-12-06, aad401c, shared-memory physics)",
+      "physics": "shared-memory",
+      "linkedWith": {
+        "path": "sitl/ardupilot",
+        "license": "Apache-2.0",
+        "what": "a JSON physics link over shared memory (shm-json.js): the socket ArduPilot's JSON model sends to on port 9002 is served from a channel the host provides, inside the calling thread, and every other socket keeps Emscripten's own path"
+      }
     }
   ]
 }

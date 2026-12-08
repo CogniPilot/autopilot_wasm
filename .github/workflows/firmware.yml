@@ -3,7 +3,9 @@ name: Firmware
 # smoke-tests it, and keeps one release per build with its licence and source note. Pages serves exactly the
 # releases' files with builds.json, so the two never differ; one workflow deploys them all, since a Pages
 # deploy replaces the whole site. A build whose release already exists is not rebuilt.
-# ArduPilot builds with its own wasm board (Python is its build tool, used only to build it). Betaflight builds
+# ArduPilot builds with its own wasm board (Python is its build tool, used only to build it). A build marked
+# "physics": "shared-memory" is the same source and board, linked with sitl/ardupilot/shm-json.js (Apache-2.0)
+# through link flags given to waf's configure, so ArduPilot's tree stays unmodified. Betaflight builds
 # its SITL target with Emscripten through build flags only, and is linked with our own objects and socket shim
 # from sitl/betaflight (Apache-2.0), which its SOURCE.md and release name and include.
 # PX4 builds its SITL target with Emscripten after this repository's patch set (patches/px4, BSD-3-Clause, like PX4)
@@ -72,7 +74,7 @@ jobs:
               console.log('manifest=firmware/' + f);
               console.log('firmware=' + m.firmware);
               console.log('sourceArchive=' + (m.sourceArchive === true));
-              for (const k of ['commit', 'vehicle', 'target', 'airframe', 'describe']) console.log(k + '=' + (b[k] ?? ''));
+              for (const k of ['commit', 'vehicle', 'target', 'airframe', 'describe', 'physics']) console.log(k + '=' + (b[k] ?? ''));
             }
           " >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v6
@@ -148,9 +150,17 @@ jobs:
         if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'ardupilot'
         env:
           VEHICLE: ${{ steps.build.outputs.vehicle }}
+          PHYSICS: ${{ steps.build.outputs.physics }}
         run: |
           source emsdk/emsdk_env.sh
+          shim="$PWD/sitl/ardupilot/shm-json.js"
           cd ardupilot
+          # Shared-memory physics: SIM_JSON's socket calls are wrapped by our JS library; nothing in ArduPilot changes.
+          if [ "$PHYSICS" = shared-memory ]; then
+            export LINKFLAGS="-Wl,--wrap=select,--wrap=recvfrom,--wrap=sendto --js-library=$shim -sEXPORTED_FUNCTIONS=_main,___errno_location"
+          elif [ -n "$PHYSICS" ]; then
+            echo "::error::unknown physics '$PHYSICS'"; exit 1
+          fi
           ./waf configure --board wasm
           ./waf "$VEHICLE" -j "$(nproc)"
       - name: Build Betaflight
@@ -255,6 +265,11 @@ jobs:
         env:
           TARGET: ${{ steps.build.outputs.target }}
         run: node scripts/smoke.mjs "dist/$BUILD_ID/$TARGET.js" quad
+      - name: Smoke test (ArduPilot, shared-memory physics - its JSON model flies on a plant over the channel)
+        if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'ardupilot' && steps.build.outputs.physics == 'shared-memory'
+        env:
+          TARGET: ${{ steps.build.outputs.target }}
+        run: node scripts/smoke-shm.mjs "dist/$BUILD_ID/$TARGET.js"
       - name: Smoke test (Betaflight - motor packets for simulator state)
         if: steps.released.outputs.skip == 'false' && steps.build.outputs.firmware == 'betaflight'
         env:

@@ -3,8 +3,9 @@
 //   node scripts/package.mjs <firmware.json> <build id> <bin dir> <licence file> <out dir>
 // RECIPE_URL (this repository's workflow at the commit that built it) and BUILD_TOOLS (the tool versions)
 // go into SOURCE.md: under GPLv3 the scripts that control compilation are part of the Corresponding Source.
-// A firmware file's `linkedWith` names our own code that the build links in (Betaflight: sitl/betaflight). It is
-// packed into linked-source.tar.gz on the release and named in SOURCE.md, since it is part of that source too.
+// A firmware file's `linkedWith` names our own code that the build links in (Betaflight: sitl/betaflight); a build's
+// own `linkedWith` does the same for that build alone (ArduPilot's shared-memory physics builds: sitl/ardupilot). It
+// is packed into linked-source.tar.gz on the release and named in SOURCE.md, since it is part of that source too.
 // A firmware file's `patchedWith` names a patch set of ours applied to the upstream source before the build (PX4:
 // patches/px4). SOURCE.md then says the build is modified and lists the patch set's files, which are packed into
 // patched-source.tar.gz. A build's `extraFiles` ([{from, as, role}]) are copied into the build folder (a page may
@@ -29,7 +30,7 @@ for (const name of [build.target + '.js', build.target + '.wasm']) {
   files[name] = {size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex')};
 }
 await copyFile(licencePath, join(dir, 'COPYING.txt'));
-const linked = manifest.linkedWith, patched = manifest.patchedWith;
+const linked = build.linkedWith ?? manifest.linkedWith, patched = manifest.patchedWith;
 if (linked) execFileSync('tar', ['-czf', join(dir, 'linked-source.tar.gz'), linked.path]);
 let patchFiles = [];
 if (patched) {
