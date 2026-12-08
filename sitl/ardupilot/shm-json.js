@@ -23,9 +23,11 @@
 //   servo packets: 8 slots of 128 bytes from byte 64; slot k = packet k % 8, an Int32 length, then the bytes.
 //   lines: 8 slots of 4096 bytes from byte 1088; slot k = line k % 8, an Int32 length, then the bytes.
 // Int32 [4..15] are free for the host (for example, lines staged before release). Like datagrams on a socket,
-// every packet and every line is kept in order until it is taken; neither side runs more than 8 ahead.
-// One servo packet gets at least one line (two for the first, as SIM_JSON's parser needs two line ends), so select
-// waits for a line without a deadline: a host that stops answering stops ArduPilot, as a stopped simulator would.
+// every packet and every line is kept in order until it is taken. When 8 packets wait untaken, the next is refused
+// with EAGAIN, as a non-blocking socket refuses a datagram when its send buffer is full.
+// select waits for a line at most as long as it was asked to, as on a socket: SIM_JSON asks for 100 ms, then asks
+// again, and after about a second without a line sends its servo packet once more. So a host that stops answering
+// leaves ArduPilot as a stopped simulator would, never blocked for good.
 addToLibrary({
   $shmJson: {fd: -1},
   __wrap_sendto__deps: ['$shmJson', '__syscall_sendto'],
@@ -35,8 +37,9 @@ addToLibrary({
     if (channel && (fd === shmJson.fd || (port === 9002 && shmJson.fd < 0))) {
       shmJson.fd = fd;
       const head = new Int32Array(channel, 0, 16), written = Atomics.load(head, 0), slot = 64 + (written % 8) * 128;
-      // A full queue waits for the host to take a packet, as a socket's buffer would hold the sender.
-      while (written - Atomics.load(head, 1) >= 8) Atomics.wait(head, 1, Atomics.load(head, 1), 10);
+      // A full queue (a host that stopped taking packets) is a full send buffer: SIM_JSON's socket is non-blocking,
+      // so the packet is refused at once with EAGAIN, and ArduPilot reports it and carries on.
+      if (written - Atomics.load(head, 1) >= 8) { HEAP32[___errno_location() >> 2] = {{{ cDefs.EAGAIN }}}; return -1; }
       new Int32Array(channel, slot, 1)[0] = len;
       new Uint8Array(channel).set(HEAPU8.subarray(buf, buf + len), slot + 4);
       Atomics.add(head, 0, 1);
@@ -52,7 +55,9 @@ addToLibrary({
     const fd = shmJson.fd, channel = globalThis.fwChannel;
     if (channel && fd >= 0 && nfds === fd + 1 && readfds && !writefds && !exceptfds) {
       const head = new Int32Array(channel, 0, 16), read = Atomics.load(head, 3);
-      if (Atomics.load(head, 2) === read) Atomics.wait(head, 2, read);
+      // struct timeval: a 64-bit time_t (tv_sec, as in Emscripten's libc), then tv_usec at byte 8.
+      const ms = timeout ? HEAP32[timeout >> 2] * 1000 + HEAP32[(timeout + 8) >> 2] / 1000 : Infinity;
+      if (Atomics.load(head, 2) === read && ms > 0) Atomics.wait(head, 2, read, ms);
       const ready = Atomics.load(head, 2) !== Atomics.load(head, 3);
       HEAPU8[readfds + (fd >> 3)] = ready ? 1 << (fd & 7) : 0;
       return ready ? 1 : 0;
@@ -64,7 +69,7 @@ addToLibrary({
       const events = (isSet(readfds, n) ? 1 : 0) | (isSet(writefds, n) ? 4 : 0); // POLLIN, POLLOUT
       if (events) fds.push([n, events]);
     }
-    const ms = timeout ? HEAP32[timeout >> 2] * 1000 + Math.floor(HEAP32[(timeout + 8) >> 2] / 1000) : -1;
+    const ms = timeout ? HEAP32[timeout >> 2] * 1000 + Math.floor(HEAP32[(timeout + 8) >> 2] / 1000) : -1; // timeval as above
     const top = stackSave(), list = stackAlloc(8 * Math.max(1, fds.length));
     fds.forEach(([n, events], k) => { HEAP32[(list + 8 * k) >> 2] = n; HEAP16[(list + 8 * k + 4) >> 1] = events; HEAP16[(list + 8 * k + 6) >> 1] = 0; });
     const polled = ___syscall_poll(list, fds.length, ms);
