@@ -1,0 +1,185 @@
+diff --git a/platforms/common/include/px4_platform_common/px4_work_queue/WorkQueue.hpp b/platforms/common/include/px4_platform_common/px4_work_queue/WorkQueue.hpp
+index 3937dfbd..04657fb9 100644
+--- a/platforms/common/include/px4_platform_common/px4_work_queue/WorkQueue.hpp
++++ b/platforms/common/include/px4_platform_common/px4_work_queue/WorkQueue.hpp
+@@ -92,6 +92,9 @@ private:
+ 	bool should_exit() const { return _should_exit.load(); }
+ 
+ 	inline void SignalWorkerThread();
++#if defined(ENABLE_LOCKSTEP_SCHEDULER)
++	void ReleaseLockstepComponent();
++#endif
+ 
+ #ifdef __PX4_NUTTX
+ 	// In NuttX work can be enqueued from an ISR
+diff --git a/platforms/common/include/px4_platform_common/px4_work_queue/WorkQueueManager.hpp b/platforms/common/include/px4_platform_common/px4_work_queue/WorkQueueManager.hpp
+index afd97e74..70b59bdd 100644
+--- a/platforms/common/include/px4_platform_common/px4_work_queue/WorkQueueManager.hpp
++++ b/platforms/common/include/px4_platform_common/px4_work_queue/WorkQueueManager.hpp
+@@ -129,6 +129,13 @@ int WorkQueueManagerStatus();
+  */
+ WorkQueue *WorkQueueFindOrCreate(const wq_config_t &new_wq);
+ 
++/**
++ * Under the lockstep scheduler, block until no work queue has a queued or running item. A simulator calls this
++ * before it answers a step, so every item that step triggered runs at that step's time; without it the next step's
++ * time can arrive while a downstream item (an estimator or controller) is still queued. Elsewhere it returns at once.
++ */
++void WorkQueuesWaitIdle();
++
+ /**
+  * Map a PX4 driver device id to a work queue (by sensor bus).
+  *
+diff --git a/platforms/common/px4_work_queue/WorkQueue.cpp b/platforms/common/px4_work_queue/WorkQueue.cpp
+index dc2b7bdc..87c123f9 100644
+--- a/platforms/common/px4_work_queue/WorkQueue.cpp
++++ b/platforms/common/px4_work_queue/WorkQueue.cpp
+@@ -41,9 +41,67 @@
+ #include <px4_platform_common/time.h>
+ #include <drivers/drv_hrt.h>
+ 
++#include <errno.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
++
+ namespace px4
+ {
+ 
++#if defined(ENABLE_LOCKSTEP_SCHEDULER)
++// Count a queue from the first Add until the worker drains or stops.
++// The count covers queues even when the scheduler has no component slot available.
++static pthread_mutex_t busy_queues_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t busy_queues_idle = PTHREAD_COND_INITIALIZER;
++static int busy_queues = 0;
++
++static void busy_queues_change(int delta)
++{
++	pthread_mutex_lock(&busy_queues_mutex);
++	busy_queues += delta;
++
++	if (busy_queues < 0) {
++		fputs("PX4 lockstep work queue count underflow\n", stderr);
++		abort();
++	}
++
++	if (busy_queues == 0) {
++		pthread_cond_broadcast(&busy_queues_idle);
++	}
++
++	pthread_mutex_unlock(&busy_queues_mutex);
++}
++#endif // ENABLE_LOCKSTEP_SCHEDULER
++
++void WorkQueuesWaitIdle()
++{
++#if defined(ENABLE_LOCKSTEP_SCHEDULER)
++	// Bounded in wall time (lockstep time does not move while the simulator waits here): an item that kept
++	// re-adding itself within one step would otherwise hold the step forever. Past the bound the step goes on.
++	timespec start{};
++	clock_gettime(CLOCK_REALTIME, &start);
++	timespec deadline = start;
++	deadline.tv_sec += 3;
++
++	pthread_mutex_lock(&busy_queues_mutex);
++	int rc = 0;
++
++	while (busy_queues > 0 && rc != ETIMEDOUT) {
++		rc = pthread_cond_timedwait(&busy_queues_idle, &busy_queues_mutex, &deadline);
++	}
++
++	const int still_busy = busy_queues;
++	pthread_mutex_unlock(&busy_queues_mutex);
++
++	if (still_busy > 0) {
++		PX4_ERR("%d work queues still busy after 3 s of wall time; the step goes on", still_busy);
++	}
++
++#endif // ENABLE_LOCKSTEP_SCHEDULER
++}
++
+ WorkQueue::WorkQueue(const wq_config_t &config) :
+ 	_config(config)
+ {
+@@ -138,7 +196,13 @@ void WorkQueue::Add(WorkItem *item)
+ 
+ #if defined(ENABLE_LOCKSTEP_SCHEDULER)
+ 
++	if (should_exit()) {
++		work_unlock();
++		return;
++	}
++
+ 	if (_lockstep_component == -1) {
++		busy_queues_change(1);
+ 		_lockstep_component = px4_lockstep_register_component();
+ 	}
+ 
+@@ -188,6 +252,18 @@ void WorkQueue::Clear()
+ 	work_unlock();
+ }
+ 
++#if defined(ENABLE_LOCKSTEP_SCHEDULER)
++void WorkQueue::ReleaseLockstepComponent()
++{
++	// A wake-up posted during a drain may be consumed by the next idle iteration.
++	if (_lockstep_component != -1) {
++		px4_lockstep_unregister_component(_lockstep_component);
++		_lockstep_component = -1;
++		busy_queues_change(-1);
++	}
++}
++#endif
++
+ void WorkQueue::Run()
+ {
+ 	while (!should_exit()) {
+@@ -216,17 +292,19 @@ void WorkQueue::Run()
+ 		}
+ 
+ #if defined(ENABLE_LOCKSTEP_SCHEDULER)
+-
+-		if (_q.empty()) {
+-			px4_lockstep_unregister_component(_lockstep_component);
+-			_lockstep_component = -1;
+-		}
+-
+-#endif // ENABLE_LOCKSTEP_SCHEDULER
++		ReleaseLockstepComponent();
++#endif
+ 
+ 		work_unlock();
+ 	}
+ 
++#if defined(ENABLE_LOCKSTEP_SCHEDULER)
++	// A stop can end the loop before a final queued item is taken.
++	work_lock();
++	ReleaseLockstepComponent();
++	work_unlock();
++#endif
++
+ 	PX4_DEBUG("%s: exiting", _config.name);
+ }
+ 
+diff --git a/src/modules/simulation/simulator_mavlink/SimulatorMavlink.cpp b/src/modules/simulation/simulator_mavlink/SimulatorMavlink.cpp
+index 22c54224..4c04907a 100644
+--- a/src/modules/simulation/simulator_mavlink/SimulatorMavlink.cpp
++++ b/src/modules/simulation/simulator_mavlink/SimulatorMavlink.cpp
+@@ -38,6 +38,7 @@
+ #include <px4_platform_common/log.h>
+ #include <px4_platform_common/time.h>
+ #include <px4_platform_common/tasks.h>
++#include <px4_platform_common/px4_work_queue/WorkQueueManager.hpp>
+ #include <lib/geo/geo.h>
+ #include <drivers/device/Device.hpp>
+ #include <drivers/drv_pwm_output.h>
+@@ -1259,6 +1260,8 @@ void SimulatorMavlink::send()
+ 
+ 			// Wait for other modules, such as logger or ekf2
+ 			px4_lockstep_wait_for_components();
++			// Also wait for the work queues to drain, up to the wall-time limit.
++			px4::WorkQueuesWaitIdle();
+ 
+ 			send_controls();
+ 		}
