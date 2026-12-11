@@ -163,7 +163,7 @@ index dc2b7bdc..87c123f9 100644
  }
  
 diff --git a/src/modules/simulation/simulator_mavlink/SimulatorMavlink.cpp b/src/modules/simulation/simulator_mavlink/SimulatorMavlink.cpp
-index 22c54224..e67b0428 100644
+index 22c54224..4c04907a 100644
 --- a/src/modules/simulation/simulator_mavlink/SimulatorMavlink.cpp
 +++ b/src/modules/simulation/simulator_mavlink/SimulatorMavlink.cpp
 @@ -38,6 +38,7 @@
@@ -178,7 +178,7 @@ index 22c54224..e67b0428 100644
  
  			// Wait for other modules, such as logger or ekf2
  			px4_lockstep_wait_for_components();
-+			// and for every work item this step triggered, so none of them runs at a later step time
++			// Also wait for the work queues to drain, up to the wall-time limit.
 +			px4::WorkQueuesWaitIdle();
  
  			send_controls();

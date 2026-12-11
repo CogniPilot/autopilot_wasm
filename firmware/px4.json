@@ -8,7 +8,7 @@
   "patchedWith": {
     "path": "patches/px4",
     "license": "BSD-3-Clause for the changes to PX4 files and the board overlay; Apache-2.0 for our standalone files (see patches/px4/README.md)",
-    "what": "a px4_sitl_wasm board (an overlay on SITL's default), three small source changes so PX4 builds with Emscripten and runs its startup in-process (no shell, no client processes), a fix to a lockstep race in its posix work-queue wait, a thread-name table and a prctl stand-in, and the generator of the flat startup file with its committed output"
+    "what": "a px4_sitl_wasm board (an overlay on SITL's default), three small source changes so PX4 builds with Emscripten and runs its startup in-process (no shell, no client processes), a bounded wait for the POSIX work queues before sending lockstep controls, a thread-name table and a prctl stand-in, and the generator of the flat startup file with its committed output"
   },
   "linkedWith": {
     "path": "sitl/betaflight/sitl-net-pre.js",
