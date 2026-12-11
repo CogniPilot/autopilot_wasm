@@ -19,6 +19,13 @@ loads the module (for ArduPilot, `arducopter.js` with its `arducopter.wasm`) in 
 
 ArduPilot's wasm build uses WebAssembly threads, so the page that runs it must be cross-origin isolated.
 
+An ArduPilot build marked shared-memory physics (its id ends in `-shm`) is the same commit and board, linked with
+`sitl/ardupilot/shm-json.js`. Its JSON model (`--model JSON`) then takes its simulator lines from a
+SharedArrayBuffer instead of UDP port 9002, inside its own thread, so a simulator in the same page can run it in
+step without a thread hop per frame. The page sets `globalThis.fwChannel` in the module's Worker and hands it to
+each pthread Worker before it starts; the file describes the channel's layout. Without a channel it behaves like the
+plain build. `scripts/smoke-shm.mjs` is a minimal simulator on the channel.
+
 Betaflight's SITL build (`betaflight_sitl.js`, an ES module, also threaded) talks to its simulator over
 the UDP ports it uses with Gazebo. The socket shim linked into it (`sitl/betaflight/sitl-net-pre.js`) keeps
 those ports in memory: the page calls `sitlNet.deliver(port, bytes)` to send simulator state (port 9003) and
@@ -41,7 +48,8 @@ current one, so a build can't ship with an older shim.
 Add an entry to `firmware/<firmware>.json` with the upstream commit. CI (`.github/workflows/firmware.yml`) then:
 - fetches that commit;
 - builds it with the pinned Emscripten;
-- smoke-tests it (ArduPilot: a MAVLink HEARTBEAT; Betaflight: motor packets answering simulator state; PX4: a
+- smoke-tests it (ArduPilot: a MAVLink HEARTBEAT, and for a shared-memory physics build its JSON model flying on a
+  simulator over the channel; Betaflight: motor packets answering simulator state; PX4: a
   simulator in lockstep over TCP 4560 and a HEARTBEAT);
 - publishes it on Pages and in `builds.json`;
 - keeps a release with the firmware's licence (`COPYING.txt`) and a source note (`SOURCE.md`).
@@ -50,8 +58,9 @@ Add an entry to `firmware/<firmware>.json` with the upstream commit. CI (`.githu
 
 Each build carries its firmware's licence (COPYING.txt) and SOURCE.md, which links the exact upstream commit
 and the workflow that built it. Setting `sourceArchive` in a firmware file also attaches an archive of that
-commit and its submodules to the release. ArduPilot and Betaflight source is never modified. ArduPilot is
-not combined with anything else here. Betaflight is linked with our own code from `sitl/betaflight`
+commit and its submodules to the release. ArduPilot and Betaflight source is never modified. A plain ArduPilot
+build is not combined with anything else here; a shared-memory physics build (below) is linked with our own
+`sitl/ardupilot` (Apache-2.0), named in its SOURCE.md and attached to its release as linked-source.tar.gz. Betaflight is linked with our own code from `sitl/betaflight`
 (Apache-2.0), which is named in its SOURCE.md and attached to its release as linked-source.tar.gz. PX4
 (BSD-3-Clause) is the one firmware built from modified source: CI applies `patches/px4` (its changes to PX4's
 files and its board overlay are BSD-3-Clause, like PX4; its standalone files are Apache-2.0) and checks the tree
